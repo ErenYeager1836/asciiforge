@@ -1,5 +1,7 @@
 # asciiforge
 
+[![CI](https://github.com/ErenYeager1836/asciiforge/actions/workflows/ci.yml/badge.svg)](https://github.com/ErenYeager1836/asciiforge/actions/workflows/ci.yml)
+
 asciiforge is a small C++17 ASCII terminal game engine skeleton. It provides a double-buffered diff renderer, a fixed-timestep game loop with sub-step interpolation, a text-based tile map loader, grid collision, basic entities (player and patrolling enemies), and platform console abstraction.
 
 <!-- DEMO GIF PLACEHOLDER: demo/media/asciiforge_demo.gif -->
