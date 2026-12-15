@@ -1,18 +1,31 @@
+// asciiforge demo: one room, a player (@) and patrolling enemies (E).
+//
+//   asciiforge_demo [map.txt]                  play in the terminal
+//   asciiforge_demo --replay KEYS [options]    run headless and print the last frame
+//
+// In replay mode each character of KEYS is one 60 Hz tick: w/a/s/d move, q quits,
+// '.' presses nothing. The run uses no clock and no terminal, so it is deterministic;
+// CI uses it as a smoke test and docs/demo.gif is rendered from its --frames output.
+//   --map PATH       map file (default: the built-in room)
+//   --frames PATH    write every Nth frame as text + colour rows for tools/render_gif.py
+//   --every N        frame interval for --frames (default 4)
+
 #include "asciiforge/buffer.hpp"
-#include "asciiforge/collision.hpp"
-#include "asciiforge/entity.hpp"
 #include "asciiforge/game_loop.hpp"
 #include "asciiforge/map.hpp"
 #include "asciiforge/terminal.hpp"
+#include "asciiforge/world.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
-#include <iomanip>
+#include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
+using namespace asciiforge;
 
 static const char* const EMBEDDED_ROOM =
     "########################################\n"
@@ -28,168 +41,157 @@ static const char* const EMBEDDED_ROOM =
     "#......................................#\n"
     "########################################\n";
 
-int main(int argc, char* argv[]) {
-    asciiforge::MapLoadResult map_result;
+namespace {
 
-    // Check multiple candidate locations for room1.txt
-    std::vector<fs::path> candidate_paths = {
-        "maps/room1.txt",
-        "demo/maps/room1.txt",
-        "../demo/maps/room1.txt",
-        "../../demo/maps/room1.txt"
-    };
-
-    if (argc > 1) {
-        candidate_paths.insert(candidate_paths.begin(), argv[1]);
+MapLoadResult load_map(const std::string& explicit_path) {
+    if (!explicit_path.empty()) {
+        return MapLoader::from_file(explicit_path);
     }
-
-    bool loaded_from_file = false;
-    for (const auto& path : candidate_paths) {
-        if (fs::exists(path)) {
-            map_result = asciiforge::MapLoader::from_file(path);
-            if (map_result.success) {
-                loaded_from_file = true;
-                break;
+    for (const char* candidate : {"maps/room1.txt", "demo/maps/room1.txt", "../demo/maps/room1.txt"}) {
+        if (fs::exists(candidate)) {
+            MapLoadResult r = MapLoader::from_file(candidate);
+            if (r.success) {
+                return r;
             }
         }
     }
+    return MapLoader::from_string(EMBEDDED_ROOM);
+}
 
-    if (!loaded_from_file) {
-        // Fallback to embedded default map
-        map_result = asciiforge::MapLoader::from_string(EMBEDDED_ROOM);
+std::vector<Key> keys_for(char c) {
+    if (c == '.') {
+        return {};
     }
+    return {key_from_char(c)};
+}
 
-    if (!map_result.success) {
-        std::cerr << "Failed to load map: " << map_result.error << std::endl;
-        return 1;
+void dump_frame(std::ostream& out, const ScreenBuffer& buf) {
+    out << "frame\n";
+    for (int y = 0; y < buf.height(); ++y) {
+        for (int x = 0; x < buf.width(); ++x) {
+            out << buf.get(x, y).ch;
+        }
+        out << '\n';
     }
+    static const char* const hex = "0123456789abcdefg";
+    for (int y = 0; y < buf.height(); ++y) {
+        for (int x = 0; x < buf.width(); ++x) {
+            out << hex[static_cast<int>(buf.get(x, y).fg)];
+        }
+        out << '\n';
+    }
+}
 
-    const asciiforge::TileMap& map = map_result.map;
+int replay(World& world, const std::string& script, const std::string& frames_path, int every) {
+    ScreenBuffer buf(std::max(world.map().width(), 80), world.map().height() + 2);
+    std::ofstream frames;
+    if (!frames_path.empty()) {
+        frames.open(frames_path);
+        if (!frames) {
+            std::cerr << "cannot write " << frames_path << "\n";
+            return 1;
+        }
+    }
+    for (size_t i = 0; i < script.size(); ++i) {
+        if (world.tick(keys_for(script[i])) == World::TickResult::Quit) {
+            break;
+        }
+        if (frames && i % static_cast<size_t>(every) == 0) {
+            world.draw(buf);
+            dump_frame(frames, buf);
+        }
+    }
+    world.draw(buf);
+    for (int y = 0; y < buf.height(); ++y) {
+        std::string row;
+        for (int x = 0; x < buf.width(); ++x) {
+            row += buf.get(x, y).ch;
+        }
+        row.erase(row.find_last_not_of(' ') + 1);
+        std::cout << row << '\n';
+    }
+    std::cout << "ticks=" << world.ticks() << " caught=" << world.caught_count() << '\n';
+    return 0;
+}
 
-    auto terminal = asciiforge::create_platform_terminal();
+int play(World& world) {
+    auto terminal = create_platform_terminal();
     if (!terminal->init()) {
-        std::cerr << "Failed to initialize terminal." << std::endl;
+        std::cerr << "asciiforge_demo needs an interactive terminal (stdin and stdout must be a TTY).\n"
+                     "For a headless run use: asciiforge_demo --replay ddddssss\n";
         return 1;
     }
 
-    // Clear terminal screen and reset cursor at launch
-    terminal->write("\033[2J\033[H");
-    terminal->flush();
-
-    asciiforge::Player player(map.player_start());
-    std::vector<asciiforge::Enemy> enemies;
-    for (const auto& start : map.enemy_starts()) {
-        enemies.emplace_back(start, asciiforge::Vec2{1, 0});
-    }
-
-    const int buffer_w = std::max(map.width(), 80);
-    const int buffer_h = map.height() + 3; // Extra rows for HUD and status messages
-
-    asciiforge::ScreenBuffer current_buffer(buffer_w, buffer_h);
-    asciiforge::ScreenBuffer previous_buffer(buffer_w, buffer_h);
-    bool first_frame = true;
-
-    std::string status_msg = "Welcome to asciiforge! Use WASD or Arrows to move. Q to quit.";
-    double status_timer = 3.0;
-    int enemy_tick_counter = 0;
-
-    asciiforge::GameLoop loop;
+    ScreenBuffer current(std::max(world.map().width(), 80), world.map().height() + 2);
+    ScreenBuffer previous;  // empty: the first diff is a full redraw
+    GameLoop loop;
+    std::vector<Key> pending;
 
     loop.run(
-        [&](double dt) -> bool {
-            // Process all pending input
-            while (true) {
-                const asciiforge::Key key = terminal->poll_key();
-                if (key == asciiforge::Key::None) {
-                    break;
-                }
-                if (key == asciiforge::Key::Q || key == asciiforge::Key::Escape) {
-                    return false; // Exit game loop
-                }
-                player.handle_key(map, key);
+        [&](double) -> bool {
+            for (Key k = terminal->poll_key(); k != Key::None; k = terminal->poll_key()) {
+                pending.push_back(k);
             }
-
-            // Update status message timer
-            if (status_timer > 0.0) {
-                status_timer -= dt;
-                if (status_timer <= 0.0) {
-                    status_msg.clear();
-                }
-            }
-
-            // Move enemies at 4 steps per second (every 15 ticks at 60Hz)
-            ++enemy_tick_counter;
-            if (enemy_tick_counter >= 15) {
-                enemy_tick_counter = 0;
-                for (auto& enemy : enemies) {
-                    enemy.update(map);
-                }
-            }
-
-            // Check collision between player and enemies
-            for (const auto& enemy : enemies) {
-                if (asciiforge::check_overlap(player.position(), enemy.position())) {
-                    player.reset_to_start();
-                    player.increment_resets();
-                    status_msg = "OUCH! Caught by an enemy! Reset to start.";
-                    status_timer = 2.0;
-                    break;
-                }
-            }
-
-            return true;
+            const bool keep_going = world.tick(pending) == World::TickResult::Continue;
+            pending.clear();
+            return keep_going;
         },
-        [&]([[maybe_unused]] double alpha) {
-            current_buffer.clear(asciiforge::Cell{' ', asciiforge::Color::Default, asciiforge::Color::Default});
-
-            // Draw map
-            for (int y = 0; y < map.height(); ++y) {
-                for (int x = 0; x < map.width(); ++x) {
-                    if (map.is_wall(x, y)) {
-                        current_buffer.set(x, y, '#', asciiforge::Color::BrightBlue);
-                    } else {
-                        current_buffer.set(x, y, '.', asciiforge::Color::BrightBlack);
-                    }
-                }
-            }
-
-            // Draw enemies
-            for (const auto& enemy : enemies) {
-                current_buffer.set(enemy.position().x, enemy.position().y, 'E', asciiforge::Color::BrightRed);
-            }
-
-            // Draw player
-            current_buffer.set(player.position().x, player.position().y, '@', asciiforge::Color::BrightYellow);
-
-            // Draw HUD
-            std::ostringstream hud;
-            hud << "Pos: (" << player.position().x << "," << player.position().y << ")"
-                << " | Enemies: " << enemies.size()
-                << " | Resets: " << player.reset_count()
-                << " | FPS: " << std::fixed << std::setprecision(1) << loop.fps()
-                << " | [WASD/Arrows] Move [Q] Quit";
-
-            current_buffer.write_string(0, map.height(), hud.str(), asciiforge::Color::BrightWhite);
-
-            if (!status_msg.empty()) {
-                current_buffer.write_string(0, map.height() + 1, status_msg, asciiforge::Color::BrightYellow);
-            }
-
-            // Compute diff and render ANSI updates
-            const auto diff = asciiforge::compute_diff(current_buffer, previous_buffer, first_frame);
-            first_frame = false;
-
-            const std::string ansi = asciiforge::render_diff_to_ansi(diff);
+        [&](double) {
+            world.draw(current, loop.fps());
+            const std::string ansi = render_diff_to_ansi(compute_diff(current, previous));
             if (!ansi.empty()) {
                 terminal->write(ansi);
                 terminal->flush();
             }
-
-            previous_buffer = current_buffer;
+            previous = current;
         });
 
     terminal->shutdown();
-    std::cout << "\nThanks for playing asciiforge!\n";
+    std::cout << "Thanks for playing asciiforge! Caught " << world.caught_count() << " time(s), ended at ("
+              << world.player().position().x << "," << world.player().position().y << ").\n";
     return 0;
 }
 
+} // namespace
+
+int main(int argc, char* argv[]) {
+    std::string map_path;
+    std::string script;
+    std::string frames_path;
+    int every = 4;
+    bool replay_mode = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                std::cerr << arg << " needs a value\n";
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (arg == "--replay") {
+            replay_mode = true;
+            script = next();
+        } else if (arg == "--map") {
+            map_path = next();
+        } else if (arg == "--frames") {
+            frames_path = next();
+        } else if (arg == "--every") {
+            every = std::max(1, std::atoi(next().c_str()));
+        } else if (arg == "-h" || arg == "--help") {
+            std::cout << "usage: asciiforge_demo [MAP] | --replay KEYS [--map MAP] [--frames OUT] [--every N]\n";
+            return 0;
+        } else {
+            map_path = arg;
+        }
+    }
+
+    MapLoadResult map = load_map(map_path);
+    if (!map.success) {
+        std::cerr << "Failed to load map: " << map.error << '\n';
+        return 1;
+    }
+    World world(map.map);
+    return replay_mode ? replay(world, script, frames_path, every) : play(world);
+}
