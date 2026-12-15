@@ -158,6 +158,12 @@ std::string render_diff_to_ansi(const BufferDiff& diff) {
     Color current_bg = Color::Default;
     bool has_active_style = false;
 
+    // A full redraw happens on the first frame and after a resize. Cells outside the
+    // new buffer are not in the diff, so clear the screen or stale text stays visible.
+    if (diff.is_full_redraw) {
+        out << "\033[0m\033[2J";
+    }
+
     for (const auto& change : diff.changes) {
         // Move cursor if not immediately adjacent to previous char on same row
         if (change.y != last_y || change.x != last_x + 1) {
@@ -178,7 +184,10 @@ std::string render_diff_to_ansi(const BufferDiff& diff) {
         }
 
         has_active_style = true;
-        out << change.cell.ch;
+        // A control byte (newline, ESC, BEL...) would move the cursor or start an
+        // escape sequence and corrupt everything drawn after it.
+        const auto byte = static_cast<unsigned char>(change.cell.ch);
+        out << ((byte < 0x20 || byte == 0x7f) ? '?' : change.cell.ch);
 
         last_x = change.x;
         last_y = change.y;
