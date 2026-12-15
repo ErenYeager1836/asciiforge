@@ -103,3 +103,20 @@ TEST_CASE("Diff rendering: adjacent cells on same row omit redundant cursor move
     CHECK(ansi.find("ABC") != std::string::npos);
 }
 
+
+TEST_CASE("Diff output: full redraw clears stale cells left by a larger frame", "[renderer]") {
+    ScreenBuffer big(6, 3, Cell{'X'});
+    ScreenBuffer small(2, 2, Cell{'.'});
+    const std::string ansi = render_diff_to_ansi(compute_diff(small, big));
+    CHECK(ansi.rfind("\033[0m\033[2J", 0) == 0);
+}
+
+TEST_CASE("Diff output: control characters are drawn as '?'", "[renderer]") {
+    ScreenBuffer front(3, 1);
+    ScreenBuffer back(3, 1);
+    front.write_string(0, 0, "a\n\033");
+    const std::string ansi = render_diff_to_ansi(compute_diff(front, back));
+    CHECK(ansi.find("a??") != std::string::npos);
+    CHECK(ansi.find('\n') == std::string::npos);
+    CHECK(ansi.find("\033\033") == std::string::npos);
+}
