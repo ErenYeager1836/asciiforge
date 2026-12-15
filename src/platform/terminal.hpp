@@ -49,6 +49,9 @@ public:
   virtual Key poll_key() = 0;
 };
 
+// Maps a typed character to a Key ('w'/'W' -> Key::W, ...); Other if unknown.
+Key key_from_char(char c) noexcept;
+
 // Platform terminal factory
 std::unique_ptr<ITerminal> create_platform_terminal();
 
