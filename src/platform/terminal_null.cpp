@@ -70,11 +70,5 @@ size_t NullTerminal::flush_count() const noexcept {
     return flush_count_;
 }
 
-#ifndef _WIN32
-std::unique_ptr<ITerminal> create_platform_terminal() {
-    return std::make_unique<NullTerminal>();
-}
-#endif
-
 } // namespace asciiforge
 
