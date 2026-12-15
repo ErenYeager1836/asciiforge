@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(asciiforge VERSION 0.1.0 LANGUAGES CXX)
+project(asciiforge VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,7 @@ add_library(asciiforge_core STATIC
     src/map.cpp
     src/entity.cpp
     src/collision.cpp
+    src/world.cpp
 )
 
 target_include_directories(asciiforge_core
@@ -30,10 +31,13 @@ target_include_directories(asciiforge_core
 # Platform library
 set(PLATFORM_SOURCES
     src/platform/terminal_null.cpp
+    src/platform/key_decoder.cpp
 )
 
 if(WIN32)
     list(APPEND PLATFORM_SOURCES src/platform/terminal_win32.cpp)
+else()
+    list(APPEND PLATFORM_SOURCES src/platform/terminal_posix.cpp)
 endif()
 
 add_library(asciiforge_platform STATIC
@@ -89,6 +93,8 @@ add_executable(asciiforge_tests
     tests/test_game_loop.cpp
     tests/test_entity.cpp
     tests/test_terminal_null.cpp
+    tests/test_world.cpp
+    tests/test_key_decoder.cpp
 )
 
 target_link_libraries(asciiforge_tests
